@@ -1,9 +1,14 @@
 # CHANGELOG
 
-## Unreleased
+## 4.2.16
+FIXED:
+- GTFS cleaning keeps each Valhalla transit tile below its limit of 4095 distinct schedules. In tiles above a budget of 3500 (for example, Paris), calendar exceptions of the services contributing the most unique schedules are replaced with weekly calendars. This fixes the `valhalla_convert_transit` error "Exceeding maximum number of transit schedule entries per tile". The processing report lists the number of approximated services per network in `approximated_calendar_services`.
+
+## 4.2.15
 FIXED:
 - GTFS cleaning removes stop-times referencing stations or other non-platform locations that can crash Valhalla transit conversion.
 - GTFS cleaning preserves calendar exceptions and creates calendars for services defined only by dates, instead of approximating their schedules as weekly patterns.
+
 
 ## 4.2.13
 FIXED:

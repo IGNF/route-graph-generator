@@ -11,6 +11,7 @@ import zipfile
 from multiprocessing import Pool, cpu_count
 from tqdm import tqdm
 
+from .schedule_budget import enforce_schedule_budget
 from .utils.file_utils import read_if_exists
 
 
@@ -128,6 +129,7 @@ def _write_processing_report(results, output_dir_global, input_dir_global=None):
             "graph_expiration_date": network_expiration_date,
             "eliminated": eliminated,
             "elimination_reason": elimination_reason,
+            "approximated_calendar_services": result.get("approximated_calendar_services", 0),
         })
 
     graph_expiration_date = None
@@ -571,7 +573,8 @@ def main(input_dir_global, output_dir_global, geojson_file=None, zip_output=Fals
     jobs = []
     for input_path in list(Path(input_dir_global).iterdir()):
         if input_path.is_dir():
-            jobs.append((input_path, output_dir_global, geojson_file, zip_output))
+            # Zipping is deferred until the cross-feed schedule budget has been applied.
+            jobs.append((input_path, output_dir_global, geojson_file, False))
 
     # In non-interactive (CI/platform) logs, every tqdm refresh becomes its own line, so
     # updates are throttled and the bar is dropped entirely when not attached to a terminal.
@@ -592,6 +595,16 @@ def main(input_dir_global, output_dir_global, geojson_file=None, zip_output=Fals
     for subdir in parent.iterdir():
         if subdir.is_dir() and not any(subdir.iterdir()):
             subdir.rmdir()
+
+    approximated = enforce_schedule_budget(parent)
+    for result in results:
+        result["approximated_calendar_services"] = approximated.get(result["network_name"], 0)
+
+    if zip_output:
+        for subdir in parent.iterdir():
+            if subdir.is_dir():
+                zip_folder(subdir)
+                shutil.rmtree(subdir)
 
     _write_processing_report(results, output_dir_global, input_dir_global)
 

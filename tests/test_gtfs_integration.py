@@ -10,7 +10,8 @@ import pytest
 
 # Test the gtfs_pipeline package directly without importing full r2gg._main
 from r2gg.gtfs_pipeline import PipelineConfig
-from r2gg.gtfs_pipeline.gtfs_clean import filter_gtfs, process_job
+from r2gg.gtfs_pipeline.gtfs_clean import filter_gtfs, main as clean_main, process_job
+from r2gg.gtfs_pipeline.schedule_budget import enforce_schedule_budget
 
 
 @pytest.fixture
@@ -214,6 +215,87 @@ def test_clean_reports_invalid_calendar_exception(gtfs_feed):
 
     assert report["eliminated"]
     assert "Invalid calendar exception type" in report["elimination_reason"]
+
+
+def _write_budget_feed(feed_dir):
+    feed_dir.mkdir(parents=True)
+    (feed_dir / "stops.txt").write_text(
+        "stop_id,stop_lat,stop_lon\nA,48.85,2.35\nB,48.86,2.36\nC,43.60,1.44\nD,43.61,1.45\n",
+        encoding="utf-8",
+    )
+    paris = [f"paris{index}" for index in range(5)]
+    (feed_dir / "trips.txt").write_text(
+        "trip_id,service_id\n" + "".join(f"{s},{s}\n" for s in [*paris, "toulouse"]),
+        encoding="utf-8",
+    )
+    (feed_dir / "stop_times.txt").write_text(
+        "trip_id,stop_id,departure_time,stop_sequence\n"
+        + "".join(f"{s},A,08:00:00,1\n{s},B,08:10:00,2\n" for s in paris)
+        + "toulouse,C,08:00:00,1\ntoulouse,D,08:10:00,2\n",
+        encoding="utf-8",
+    )
+    (feed_dir / "calendar.txt").write_text(
+        "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+        + "".join(f"{s},1,1,1,1,1,1,1,20990101,20991231\n" for s in [*paris, "toulouse"]),
+        encoding="utf-8",
+    )
+    (feed_dir / "calendar_dates.txt").write_text(
+        "service_id,date,exception_type\n"
+        + "".join(f"{s},209901{10 + index},2\n" for index, s in enumerate(paris))
+        + "toulouse,20990110,2\n",
+        encoding="utf-8",
+    )
+
+
+def test_schedule_budget_approximates_only_overloaded_tiles(tmp_path):
+    feed_dir = tmp_path / "feed"
+    _write_budget_feed(feed_dir)
+
+    approximated = enforce_schedule_budget(tmp_path, date(2099, 1, 5), budget=2)
+
+    assert approximated == {"feed": 4}
+    with (feed_dir / "calendar_dates.txt").open(encoding="utf-8", newline="") as stream:
+        remaining = [row["service_id"] for row in csv.DictReader(stream)]
+    assert len(remaining) == 2 and "toulouse" in remaining
+    with (feed_dir / "calendar.txt").open(encoding="utf-8", newline="") as stream:
+        calendar = {row["service_id"]: row for row in csv.DictReader(stream)}
+    approximated_ids = {f"paris{index}" for index in range(5)} - set(remaining)
+    for service_id in approximated_ids:
+        row = calendar[service_id]
+        assert [row[day] for day in (
+            "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+        )] == ["1"] * 7
+        assert (row["start_date"], row["end_date"]) == ("20990105", "20991231")
+    assert calendar["toulouse"]["start_date"] == "20990101"
+
+
+def test_schedule_budget_counts_past_midnight_shifted_schedules(tmp_path):
+    feed_dir = tmp_path / "feed"
+    _write_budget_feed(feed_dir)
+    stop_times = (feed_dir / "stop_times.txt").read_text(encoding="utf-8")
+    (feed_dir / "stop_times.txt").write_text(
+        stop_times.replace("paris0,A,08:00:00", "paris0,A,25:00:00"), encoding="utf-8"
+    )
+
+    assert enforce_schedule_budget(tmp_path, date(2099, 1, 5), budget=6) == {}
+    assert enforce_schedule_budget(tmp_path, date(2099, 1, 5), budget=5)
+
+
+def test_clean_main_zips_after_schedule_budget(gtfs_feed, tmp_path):
+    source, output = gtfs_feed(
+        "stop_id,stop_lat,stop_lon\nplatform,48.85,2.35\n",
+        "trip_id,stop_id,departure_time\ntrip,platform,08:00:00\n",
+    )
+    input_root = tmp_path / "gtfs_in"
+    input_root.mkdir()
+    source.rename(input_root / "feed")
+
+    clean_main(input_root, output, zip_output=True)
+
+    assert (output / "feed.zip").is_file()
+    assert not (output / "feed").exists()
+    report = (output / "processing_report.json").read_text(encoding="utf-8")
+    assert '"approximated_calendar_services": 0' in report
 
 
 class TestGTFSConfigParsing:
